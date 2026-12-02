@@ -298,6 +298,16 @@ body.mapmode #view{gap:0}
 .vsave input{flex:1;min-width:0;border:0;outline:none;background:transparent;font-size:16px;color:var(--fg)}
 .vfoot{font-size:13px;color:var(--muted);line-height:1.4;padding:0 4px}
 .gsheet .list{background:var(--card)}
+.pvchi{display:inline-flex;align-items:center;gap:5px;border:0;background:var(--card);color:var(--accent);font:inherit;font-size:15px;font-weight:600;padding:7px 12px;border-radius:999px;margin-bottom:4px;cursor:pointer}
+#pvsheet{position:fixed;inset:0;z-index:100}
+#pvsheet .pvvelo{position:absolute;inset:0;background:rgba(0,0,0,.35)}
+#pvsheet .pvbox{position:absolute;left:0;right:0;bottom:0;background:var(--bg);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:8px}
+#pvsheet .pvh{font-size:17px;font-weight:700;padding:4px 4px 6px}
+#pvsheet .pvrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:var(--card);color:var(--fg);font:inherit;font-size:17px;padding:14px;border-radius:14px;text-decoration:none;cursor:pointer}
+#pvsheet .pvrow span{flex:1}
+#pvsheet .pvrow.on{color:var(--accent);font-weight:600}
+#pvsheet .pvback{color:var(--accent)}
+#pvsheet .pvclose{border:0;background:transparent;color:var(--muted);font:inherit;font-size:16px;padding:10px}
 </style>
 
 <div id="view"><div class="lt"><div><h1>Oggi</h1></div></div></div>
@@ -339,6 +349,8 @@ function addDays(ms,n){const d=new Date(ms);d.setDate(d.getDate()+n);return d.ge
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 
 /* ---------- archivio ---------- */
+const PV=window.PV_CAMION||null;
+function pvAltro(){return PV&&PV.chi!==PV.io}
 const S={acts:[],mode:"local",demo:false,db:null,col:null,tab:"oggi",regView:"giorni",weekOff:0,atTime:"",msg:""};
 function lsGet(){try{const v=JSON.parse(localStorage.getItem(LS_KEY)||"[]");return Array.isArray(v)?v:[]}catch(e){return[]}}
 function lsSet(a){try{localStorage.setItem(LS_KEY,JSON.stringify(a))}catch(e){}}
@@ -396,8 +408,9 @@ function setSync(t){document.getElementById("sync").textContent=t}
 
 async function initCloud(){
   S.acts=lsGet();
-  setSync("Salvato su questo dispositivo");
+  setSync(PV?(pvAltro()?"Stai guardando "+PV.nome:"Salvato sul Mac"):"Salvato su questo dispositivo");
   render();
+  if(PV)return;
   const use=window.claude&&window.claude.use;
   if(!use)return;
   try{
@@ -556,7 +569,7 @@ function ring(frac,color){
 
 function viewOggi(){
   const now=Date.now();
-  const side=`<div class="side" id="sync">${esc(syncText)}</div>`;
+  const side=PV?`<div class="side"><button class="pvchi" data-act="pv-chi">${IC_PERS}${esc(PV.nome)} <span aria-hidden="true">▾</span></button><div id="sync">${esc(syncText)}</div></div>`:`<div class="side" id="sync">${esc(syncText)}</div>`;
   const head=largeTitle("Oggi",longDate(now),side);
   const o=status(S.acts,now);const last=o.last;const cur=last?last.type:null;
   let ringHtml,headline;
@@ -1463,7 +1476,7 @@ function viewViaggio(){
     const L=S.trips.slice().sort((a,b)=>b.savedAt-a.savedAt);
     body=`<button class="vsearch" data-act="v-edit" data-i="${t.stops[n-1].name.trim()?"":n-1}"><span class="vsi">${IC3.search}</span><span>${t.stops[n-1].name.trim()?esc(vShort(t,0))+" → "+esc(vShort(t,n-1)):"Dove vai?"}</span></button>
     ${camNote}
-    <div class="vsec"><div class="vsech"><span>I miei viaggi</span>${L.length?`<button class="vlink" data-act="trips-editmode">${MV.tripsEdit?"Fine":"Modifica"}</button>`:""}</div>
+    <div class="vsec"><div class="vsech"><span>${pvAltro()?"Viaggi di "+esc(PV.nome):"I miei viaggi"}</span>${L.length?`<button class="vlink" data-act="trips-editmode">${MV.tripsEdit?"Fine":"Modifica"}</button>`:""}</div>
       ${L.length?`<div class="vfavs">${L.map(x=>`<div class="vfav"><button class="vfavb" data-act="trips-open" data-v="${esc(x.id)}"><span class="vfavi">${IC3.truck}</span><span class="vfavn">${esc(x.name)}</span><span class="vfavs2">${esc(tripDefaultName({stops:x.stops}))}</span></button>${MV.tripsEdit?`<button class="vfavx" data-act="trips-del" data-v="${esc(x.id)}" aria-label="Elimina ${esc(x.name)}">${IC3.x}</button>`:""}</div>`).join("")}</div>`
         :`<div class="vempty">Quando calcoli un viaggio, tocca <b>Salva</b> per ritrovarlo qui con un tocco.</div>`}</div>
     <div class="vsec"><div class="vsech"><span>Il tuo camion</span></div>${vTruckCard(t)}</div>
@@ -1662,6 +1675,17 @@ async function saveGpx(){
   if(!dl){const fn=("viaggio-"+norm(t.stops[0].name).split(" ")[0]+"-"+norm(t.stops[t.stops.length-1].name).split(" ").slice(-1)[0]+".gpx").replace(/[^a-z0-9.-]/g,"");const f=new File([g],fn,{type:"application/gpx+xml"});try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f]});return}}catch(e){if(e&&e.name==="AbortError")return}const a=document.createElement("a");a.href=URL.createObjectURL(f);a.download=fn;document.body.appendChild(a);a.click();a.remove();toast("File GPX salvato");return}const name="viaggio-"+norm(t.stops[0].name).split(" ")[0]+"-"+norm(t.stops[t.stops.length-1].name).split(" ").slice(-1)[0]+".gpx";
   try{await dl.save({filename:name.replace(/[^a-z0-9.-]/g,""),data:g});toast("File salvato: aprilo con OsmAnd e tocca Segui la traccia")}catch(e){if(!e||e.code!=="declined")toast("File non salvato. Riprova o usa Copia indirizzo")}
 }
+/* ---------- dentro Preventivi: di chi sono le ore e i viaggi ---------- */
+const IC_PERS=`<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>`;
+function pvSheet(on){
+  let el=document.getElementById("pvsheet");
+  if(!on){if(el)el.remove();return}
+  if(el)return;
+  el=document.createElement("div");el.id="pvsheet";
+  const ps=PV.persone.map(p=>`<button class="pvrow${p.id===PV.chi?" on":""}" data-act="pv-vai" data-id="${esc(p.id)}">${IC_PERS}<span>${p.id===PV.io?"Le mie ore e i miei viaggi":"Ore e viaggi di "+esc(p.nome)}</span>${p.id===PV.chi?"<b>✓</b>":""}</button>`).join("");
+  el.innerHTML=`<div class="pvvelo" data-act="pv-x"></div><div class="pvbox" role="dialog" aria-label="Di chi"><div class="pvh">${PV.titolare?"Di chi vuoi vedere ore e viaggi?":"Camion"}</div>${ps}<a class="pvrow pvback" href="/">← Torna ai Preventivi</a><button class="pvclose" data-act="pv-x">Chiudi</button></div>`;
+  document.body.appendChild(el);
+}
 /* ---------- avvio ---------- */
 let toastT;
 function toast(t){let el=document.querySelector(".toast");if(!el){el=document.createElement("div");el.className="toast";el.setAttribute("role","status");document.body.appendChild(el)}el.textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>el.remove(),2400)}
@@ -1715,6 +1739,9 @@ document.addEventListener("click",ev=>{
   else if(act==="trip-edit"){MV.edit=b.dataset.v==="1";render()}
   else if(act==="v-edit"){MV.edit=true;render();const i=b.dataset.i;if(i!==undefined&&i!==""){setTimeout(()=>document.querySelector(`[data-k=name][data-i="${i}"]`)?.focus(),50)}}
   else if(act==="v-cancel"){MV.edit=false;render()}
+  else if(act==="pv-chi"){pvSheet(true)}
+  else if(act==="pv-x"){pvSheet(false)}
+  else if(act==="pv-vai"){location.href="/camion/?chi="+encodeURIComponent(b.dataset.id)}
   else if(act==="v-close"){const t=tripGet();t.plan=null;tripSave();MV.edit=false;MV.fitKey="";render()}
   else if(act==="v-det"){const o=MV.detMode==="edit"?["full","half"]:["peek","half","full"];const k=o.indexOf(MV.det);MV.det=o[(k+1)%o.length];document.querySelector(".gsheet").className="gsheet det-"+MV.det;MV.fitKey="";mapFitPlan(true);mapDraw()}
   else if(act==="v-truck"){document.getElementById("gset")?.scrollIntoView({block:"start",behavior:"smooth"})}
