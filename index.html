@@ -1847,8 +1847,8 @@ const NAMES={};
 function namesLoad(){
   if(NAMES.p)return NAMES.p;
   NAMES.p=Promise.all([
-    fetch("cam-na.wasm?v="+(CAM_V.na||"1")).then(r=>{if(!r.ok)throw new Error("nomi "+r.status);return r.arrayBuffer()}),
-    fetch("cam-names.json?v="+(CAM_V.nn||"1")).then(r=>{if(!r.ok)throw new Error("nomi "+r.status);return r.json()})
+    fetch(CIV_BASE+"cam-na.wasm?v="+(CAM_V.na||"1")).then(r=>{if(!r.ok)throw new Error("nomi "+r.status);return r.arrayBuffer()}),
+    fetch(CIV_BASE+"cam-names.json?v="+(CAM_V.nn||"1")).then(r=>{if(!r.ok)throw new Error("nomi "+r.status);return r.json()})
   ]).then(([b,j])=>{NAMES.na=new Uint32Array(b);NAMES.n=j.n;NAMES.end=new Map();for(let i=0;i+1<j.b.length;i+=2)NAMES.end.set(j.b[i],j.b[i+1]);NAMES.ok=true})
     .catch(e=>{NAMES.p=null;NAMES.err=String(e&&e.message||e)});
   return NAMES.p;
@@ -1881,7 +1881,7 @@ function geoParse(b){
 }
 function geoLoad(keys){
   const todo=[...new Set(keys)];let fresh=false;
-  return Promise.all(todo.map(k=>{if(!GEOT.has(k)){fresh=true;GEOT.set(k,fetch("geo/"+k+".bin?v="+(CAM_V.geo||"1")).then(r=>r.ok?r.arrayBuffer():null).then(b=>{if(b)geoParse(b)}).catch(()=>{GEOT.delete(k)}))}return GEOT.get(k)}))
+  return Promise.all(todo.map(k=>{if(!GEOT.has(k)){fresh=true;GEOT.set(k,fetch(CIV_BASE+"geo/"+k+".bin?v="+(CAM_V.geo||"1")).then(r=>r.ok?r.arrayBuffer():null).then(b=>{if(b)geoParse(b)}).catch(()=>{GEOT.delete(k)}))}return GEOT.get(k)}))
     .then(()=>{if(fresh)RING.clear()});
 }
 /* --- uscite dell'autostrada e cartelli di direzione (OpenStreetMap) --- */
@@ -1889,7 +1889,7 @@ const DEST={};
 function destLoad(){
   if(DEST.p)return DEST.p;
   const grid=L=>{const G=new Map();L.forEach((it,i)=>{const k=Math.floor(it[0]*100)+"_"+Math.floor(it[1]*100);if(!G.has(k))G.set(k,[]);G.get(k).push(i)});return G};
-  DEST.p=fetch("cam-dest.json?v="+(CAM_V.dest||"1")).then(r=>{if(!r.ok)throw new Error("dest");return r.json()}).then(j=>{DEST.j=j.j;DEST.d=j.d;DEST.gj=grid(j.j);DEST.gd=grid(j.d);DEST.ok=true}).catch(()=>{DEST.p=null});
+  DEST.p=fetch(CIV_BASE+"cam-dest.json?v="+(CAM_V.dest||"1")).then(r=>{if(!r.ok)throw new Error("dest");return r.json()}).then(j=>{DEST.j=j.j;DEST.d=j.d;DEST.gj=grid(j.j);DEST.gd=grid(j.d);DEST.ok=true}).catch(()=>{DEST.p=null});
   return DEST.p;
 }
 function destNear(G,L,x,y,r){const out=[];const cx=Math.floor(x*100),cy=Math.floor(y*100);
@@ -2290,8 +2290,8 @@ function navSimStart(){
 const NAV_STYLE="https://tiles.openfreemap.org/styles/liberty";
 function libLoad(){
   if(window.maplibregl)return Promise.resolve(true);if(NAV.libP)return NAV.libP;
-  NAV.libP=new Promise(res=>{const css=document.createElement("link");css.rel="stylesheet";css.href=(window.NAV_LIB||"lib/")+"maplibre-gl.css?v=4.7.1";document.head.appendChild(css);
-    const s=document.createElement("script");s.src=(window.NAV_LIB||"lib/")+"maplibre-gl.js?v=4.7.1";s.onload=()=>res(!!window.maplibregl);s.onerror=()=>{NAV.libP=null;res(false)};document.head.appendChild(s)});
+  NAV.libP=new Promise(res=>{const css=document.createElement("link");css.rel="stylesheet";css.href=(window.NAV_LIB||CIV_BASE+"lib/")+"maplibre-gl.css?v=4.7.1";document.head.appendChild(css);
+    const s=document.createElement("script");s.src=(window.NAV_LIB||CIV_BASE+"lib/")+"maplibre-gl.js?v=4.7.1";s.onload=()=>res(!!window.maplibregl);s.onerror=()=>{NAV.libP=null;res(false)};document.head.appendChild(s)});
   return NAV.libP;
 }
 function webglOk(){try{const c=document.createElement("canvas");return !!(c.getContext("webgl2")||c.getContext("webgl"))}catch(e){return false}}
