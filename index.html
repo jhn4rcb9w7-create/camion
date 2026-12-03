@@ -1026,6 +1026,7 @@ function findPlace(q){
       if(!best||score>best.score)best={p:L[0],cands:L,score,st,len};
     }
   }
+  if(!best)best=placeFuzzy(tok,segs,prov);
   if(!best)return null;
   const rest=tok.slice(0,best.st).concat(tok.slice(best.st+best.len)).filter(w=>w!==",").join(" ");
   // parole originali allineate ai token: togli solo quelle del nome del paese
@@ -1037,8 +1038,21 @@ function findPlace(q){
     if(/^\d{5}$/.test(w))continue;
     if(b>dropA&&a<dropB){if(a<best.st&&/^\d+[a-z]?(bis|ter|quater)?(\/\w+)?$/i.test(w))keep.push(w);continue}keep.push(w)}
   const addr=keep.join(" ");
-  return Object.assign({},best.p,{addr,cands:best.cands});
+  return Object.assign({},best.p,{addr,cands:best.cands},best.fz?{fz:true,fzq:tok.slice(best.st,best.st+best.len).join(" ")}:{});
 }
+// "Forse cercavi Tornata (CR)?" quando il paese scritto non c'è
+function forse(q){const f=GEO.state==="ready"&&findPlace(q);return f&&f.fz?" Forse cercavi "+dname(f.n)+" ("+f.p+")?":""}
+// paese scritto con un errore ("Tornatta", "San Martino dallArgine"): il pezzo dopo l'ultima virgola, o tutto se è solo un nome
+function placeFuzzy(tok,segs,prov){
+  const g=segs.length>1?segs[segs.length-1]:(tok.length<=4&&tok.every(w=>!/\d/.test(w))?[0,tok.length]:null);if(!g)return null;
+  let a=g[0];while(a<g[1]&&/^\d/.test(tok[a]))a++;// civico davanti al paese ("Via Roma, 32 Lecce")
+  let best=null;
+  for(let st=a;st<g[1];st++){const span=tok.slice(st,g[1]);if(span.some(w=>/\d/.test(w)))continue;const k=span.join(" ");if(k.length<5)continue;
+    const mx=k.length>=8?2:1;
+    for(const [key,list] of GEO.byKey){if(Math.abs(key.length-k.length)>mx)continue;const d=vieDist(k,key,mx);if(d>mx)continue;
+      const L=placeOrder(list,prov);const sc=-d*10+(L.some(p=>!p.c)?3:0)+(prov&&L[0].p===prov?20:0)+Math.min(L[0].r||0,20)/10;
+      if(!best||sc>best.score)best={p:L[0],cands:L,score:sc,st,len:g[1]-st,fz:true}}}
+  return best}
 // ordine dei paesi con lo stesso nome: provincia scritta, poi comuni, poi i più grandi
 function placeOrder(list,prov){return list.slice().sort((a,b)=>((prov&&b.p===prov)-(prov&&a.p===prov))||((!!a.c&&a.c!==a.n)-(!!b.c&&b.c!==b.n))||((b.r||0)-(a.r||0)))}
 function findPlaceExact(q){
@@ -1280,8 +1294,12 @@ function vieTile(tx,ty){
   const p=fetch("vie/v"+k+".json").then(r=>r.ok?r.json():null).then(j=>{if(j){j.sn=j.s.map(s=>vieNorm(s))}return j}).catch(()=>null);
   VIE.set(k,p);return p;
 }
-const VIE_ABBR={"v":"via","v.":"via","p.za":"piazza","p.zza":"piazza","pza":"piazza","p.le":"piazzale","v.le":"viale","c.so":"corso","l.go":"largo","loc":"localita","loc.":"localita","str":"strada","str.":"strada","s.p.":"sp","s.s.":"ss","fraz":"frazione","fraz.":"frazione"};
-function vieNorm(s){return norm(String(s||"").replace(/[.,;]/g," ")).split(" ").filter(Boolean).map(w=>VIE_ABBR[w]||w).join(" ")}
+const VIE_ABBR={"vle":"viale","pza":"piazza","pzza":"piazza","pzzale":"piazzale","cso":"corso","lgo":"largo","cda":"contrada","loc":"localita","fraz":"frazione","str":"strada","flli":"fratelli"};
+// abbreviazioni con il punto: "C.so" corso, "P.zza" piazza, "V.le" viale, "C/da" contrada...
+const VIE_PRE=[[/\bc\.\s*so\b/g,"corso"],[/\bp\.\s*zzale\b/g,"piazzale"],[/\bp\.\s*z?za\b/g,"piazza"],[/\bp\.\s*le\b/g,"piazzale"],[/\bv\.\s*le\b/g,"viale"],[/\bv\.\s*lo\b/g,"vicolo"],[/\bl\.\s*go\b/g,"largo"],[/\bc\.\s*da\b/g,"contrada"],[/\bc\/da\b/g,"contrada"],[/\bs\.\s*da\b/g,"strada"],[/\bs\.\s*ta\b/g,"santa"],[/\bs\.\s*to\b/g,"santo"],[/\bf\.\s*lli\b/g,"fratelli"]];
+function vieNorm(s){let t=String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  if(t.includes(".")||t.includes("/"))for(const [re,r] of VIE_PRE)t=t.replace(re,r);
+  return norm(t.replace(/[.,;]/g," ")).split(" ").filter(Boolean).map((w,i)=>i===0&&w==="v"?"via":VIE_ABBR[w]||w).join(" ")}
 function vieHn(s){return String(s||"").toLowerCase().replace(/\s+/g,"").replace(/^(\d+)[\/\-]?([a-z])$/,"$1$2")}
 // "via europa 4" -> {street:"via europa", hn:"4"}
 function vieSplit(addr){
@@ -1314,8 +1332,33 @@ function wordNum(w){if(NUMW[w])return NUMW[w];if(w in NUM_U)return NUM_U[w];if(w
 function vieTok(w){if(/^\d+$/.test(w))return String(parseInt(w,10));const wn=wordNum(w);if(wn!==null)return String(wn);const r=ROM(w);if(r&&w.length<=5&&w!=="vi"&&w!=="li")return String(r);
   if(w==="santa"||w==="santo"||w==="santi"||w==="sant"||w==="san"||w==="s")return "san";return w}
 // parole "che contano" di un nome di via (senza tipo, articoli, preposizioni)
-function vieCore(sn){const w=sn.split(" ");let i=0;while(i<w.length-1&&VIE_TYPES.has(w[i]))i++;
-  return w.slice(i).filter(x=>!VIE_STOP.has(x)).map(vieTok).filter(Boolean)}
+const MESI_S=new Set(["gennaio","febbraio","marzo","aprile","maggio","giugno","luglio","agosto","settembre","ottobre","novembre","dicembre"]);
+function vieCore(sn){const w=sn.split(" ");let i=0;while(i<w.length-1&&VIE_TYPES.has(w[i]))i++;const out=[];
+  for(let k=i;k<w.length;k++){const x=w[k];
+    // "I" e "VI" sono numeri romani subito dopo il tipo, in fondo o prima di un mese (Vicolo I, Umberto I, Via I Maggio); altrimenti "i" è un articolo
+    if((x==="i"||x==="vi")&&((k===i&&i>0)||k===w.length-1||MESI_S.has(w[k+1]))){out.push(x==="i"?"1":"6");continue}
+    if(VIE_STOP.has(x))continue;const t=vieTok(x);if(t)out.push(t)}
+  return out}
+// le chiavi di un nome di via: parole che contano, tutto attaccato ("dellariete" = "dell'Ariete"), tipo
+function vieKey(sn){const cc=vieCore(sn),w=sn.split(" ");let i=0;while(i<w.length-1&&VIE_TYPES.has(w[i]))i++;
+  return{cs:cc.join(" "),cw:new Set(cc),cc,cj:w.slice(i).join(""),ty:VIE_TYPES.has(w[0])?w[0]:""}}
+// nome da mostrare: "Via Umberto i" -> "Via Umberto I" (numero romano, non articolo)
+function vieDisp(s){const w=String(s||"").split(" ");return w.map((x,k)=>(x==="i"||x==="vi")&&((k>0&&VIE_TYPES.has(norm(w[k-1])))||k===w.length-1||MESI_S.has(norm(w[k+1]||"")))?x.toUpperCase():x).join(" ")}
+// errori di battitura: quante lettere sono diverse (due lettere scambiate = 1); si ferma oltre max
+function vieDist(a,b,max){const la=a.length,lb=b.length;if(Math.abs(la-lb)>max)return max+1;
+  let p2=null,p=[];for(let j=0;j<=lb;j++)p.push(j);
+  for(let i=1;i<=la;i++){const c=[i];let mn=i;
+    for(let j=1;j<=lb;j++){let v=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));
+      if(p2&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])v=Math.min(v,p2[j-2]+1);c.push(v);if(v<mn)mn=v}
+    if(mn>max)return max+1;p2=p;p=c}
+  return p[lb]}
+// nome scritto con errori: somma degli errori (99 = nome diverso). Ogni parola lunga può avere 1 errore (2 se lunga 8 o più)
+function vieFuzzy(Q,k){if(!Q.cc.length||!k.cc.length)return 99;let tot=0;const used=new Set();
+  for(const w of Q.cc){if(k.cw.has(w)&&!used.has(w)){used.add(w);continue}
+    if(/^\d+$/.test(w)||w.length<5)return 99;const mx=w.length>=8?2:1;let b=mx+1,bw=null;
+    for(const x of k.cc){if(used.has(x)||x[0]!==w[0]||/^\d+$/.test(x))continue;const d=vieDist(w,x,mx);if(d<b){b=d;bw=x}}
+    if(bw===null||b>mx)return 99;tot+=b;used.add(bw)}
+  const extra=k.cc.filter(x=>!used.has(x)).length;return extra>1?99:tot+extra*0.5}
 function vieType(sn){const w=sn.split(" ");return VIE_TYPES.has(w[0])?w[0]:""}
 // coordinate o link di una mappa (OsmAnd, Mappe di Apple, Google Maps): "45.1036, 10.4304"
 function parseCoords(q){
@@ -1329,6 +1372,8 @@ function coordPlace(g){const n=GEO.state==="ready"?nearestPlace(g.x,g.y):null;
 async function geocode(q){
   const cc=parseCoords(q);if(cc)return coordPlace(cc);
   const p=findPlace(q);if(!p)return null;
+  // paese scritto con un errore: lo prendo solo se lì trovo la via scritta (es. "Via Roma 5, Tornatta"); altrimenti "non trovo" con il suggerimento
+  if(p.fz&&!p.addr)return null;
   const lab=c=>dname(c.n)+(c.c&&c.c!==c.n?" ("+dname(c.c)+", "+c.p+")":" ("+c.p+")");
   const base=Object.assign({},p,{lvl:"comune",label:lab(p)});
   if(!p.addr)return base;
@@ -1340,17 +1385,20 @@ async function geocode(q){
     let r=await civFind(c,street,hn);
     if(!r||r.nopos||r.lvl==="luogo"){const r2=await vieFind(c,street,hn);
       if(r2&&(!r||r.nopos||r2.lvl==="civico"||r2.tier<r.tier))r=r&&r.nopos&&r2.lvl==="via"?Object.assign(r2,{s:r.s,askHn:r.askHn,fromMap:false}):r2}
+    // scritto con un errore di battitura: il nome più somigliante nel paese
+    if(!r||r.nopos){const r3=await civFind(c,street,hn,true);if(r3&&!r3.nopos)r=r3}
     if(!r||r.nopos)continue;
     const sc=(r.lvl==="civico"?2:r.lvl==="civicoc"?1.5:0)-r.tier*0.5-ci*4;
     if(!best||sc>best.sc)best=Object.assign(r,{sc,c});
     if(ci===0)break;
   }
+  if(p.fz&&(!best||best.tier===TIER_FUZZY||best.lvl==="luogo"))return null;
   if(!best)return Object.assign(base,{lvl:"nonvia"});
   let c=best.c,fuori="";
   // via trovata solo sulla mappa, lontano dal paese scritto: dì in che comune è davvero
   if(best.fromMap&&hav(c.x,c.y,best.x,best.y)>2.5){const np=nearestPlace(best.x,best.y);const cn=np&&(np.c||np.n),cc=c.c||c.n;
     if(np&&cn!==cc){fuori=dname(cc);c=np.c?Object.assign({},np,{n:np.c,c:undefined}):np}}
-  return Object.assign({},c,{addr:p.addr,lvl:best.lvl,x:best.x,y:best.y,near:best.near||"",askHn:!!best.askHn,fuori,label:best.s+(best.lvl==="civico"||best.lvl==="civicoc"?" "+best.hn:"")+", "+lab(c)});
+  return Object.assign({},c,{addr:p.addr,lvl:best.lvl,x:best.x,y:best.y,near:best.near||"",askHn:!!best.askHn,fuori,fz:p.fz?p.fzq:"",label:vieDisp(best.s)+(best.lvl==="civico"||best.lvl==="civicoc"?" "+best.hn:"")+", "+lab(c)});
 }
 /* ---------- tutti i numeri civici d'Italia, un file per comune ----------
    ANNCSU (Agenzia delle Entrate e ISTAT, licenza CC BY 4.0) + OpenStreetMap */
@@ -1373,19 +1421,26 @@ function civIst(c){
   if(!GEO.istBy){GEO.istBy=new Map();for(const p of GEO.places)if(!p.c&&p.ist)GEO.istBy.set(p.n+"|"+p.p,p.ist)}
   return c.c?GEO.istBy.get(c.c+"|"+c.p)||0:0;
 }
-// quanto due nomi di via si somigliano: 0 uguale ... 5 contiene tutte le parole scritte
+// quanto due nomi di via si somigliano, dal più simile (0) al meno simile (8). Ogni regola riceve il nome (sn) e le sue chiavi (k)
+const TIER_LOOSE=7,TIER_FUZZY=8;
 function vieTiers(street){
-  const sw=street.split(" "),ty=vieType(street),core=vieCore(street),cs=core.join(" ");
-  return[
-    sn=>sn===street,
-    sn=>sn.endsWith(" "+street)||sn.startsWith(street+" "),
-    sn=>{const w=sn.split(" ");return sw.length>1&&w.length>sw.length&&w[0]===sw[0]&&sn.endsWith(" "+sw.slice(1).join(" "))},
-    (sn,k)=>core.length>0&&k.cs===cs,
-    (sn,k)=>core.length>0&&core.every(w=>k.cw.has(w))&&(!ty||vieType(sn)===ty||!vieType(sn)),
-    (sn,k)=>core.length>0&&core.every(w=>k.cw.has(w))
+  const sw=street.split(" "),Q=vieKey(street),ty=Q.ty,core=Q.cc,cs=Q.cs,cj=Q.cj;
+  const sameT=k=>!ty||!k.ty||k.ty===ty;
+  const qn=core.filter(w=>!/^\d+$/.test(w)),last=qn[qn.length-1];
+  const M=[
+    sn=>sn===street,// 0 uguale
+    (sn,k)=>core.length>0&&sameT(k)&&(k.cs===cs||k.cj===cj),// 1 stesso nome: "Via Borgo" = "Via del Borgo", "SantAnna" = "Sant'Anna", "IV" = "4"
+    sn=>sn.endsWith(" "+street)||sn.startsWith(street+" "),// 2
+    sn=>{const w=sn.split(" ");return sw.length>1&&w.length>sw.length&&w[0]===sw[0]&&sn.endsWith(" "+sw.slice(1).join(" "))},// 3 "Via Garibaldi" = "Via Giuseppe Garibaldi"
+    (sn,k)=>core.length>0&&(k.cs===cs||k.cj===cj),// 4 stesso nome, tipo diverso (Via/Viale)
+    (sn,k)=>core.length>0&&core.every(w=>k.cw.has(w))&&sameT(k),// 5 tutte le parole scritte sono nel nome
+    (sn,k)=>core.length>0&&core.every(w=>k.cw.has(w)),// 6
+    (sn,k)=>!!last&&sameT(k)&&k.cw.has(last)&&k.cc.every(w=>Q.cw.has(w))&&k.cc.some(w=>w.length>=3&&!/^\d+$/.test(w)),// 7 scritto con parole in più: "Corso Vittorio Emanuele II", nome e cognome
+    (sn,k)=>sameT(k)&&vieFuzzy(Q,k)<99// 8 errori di battitura
   ];
+  M.Q=Q;return M;
 }
-function civKeys(v){if(!v.k)v.k=v.sn.map(sn=>{const cc=vieCore(sn);return{cs:cc.join(" "),cw:new Set(cc)}});return v.k}
+function civKeys(v){if(!v.k)v.k=v.sn.map(vieKey);return v.k}
 // un civico che non c'è: lo metto tra i due civici vicini dello stesso lato della via
 function civGuess(v,hn){
   const n=parseInt(hn,10);const all=v.civ.filter(c=>c.n>0);if(!(n>0)||!all.length)return null;
@@ -1395,23 +1450,30 @@ function civGuess(v,hn){
   const c=lo||hi;return{x:c.x,y:c.y,near:"vicino al "+civDisp(c.c)}
 }
 function civDisp(c){return String(c).replace(/^(\d+)(bis|ter|quater)$/,"$1 $2").replace(/^(\d+)([a-z])$/,(m,a,b)=>a+b.toUpperCase())}
-async function civFind(c,street,hn){
+async function civFind(c,street,hn,fuzzy){
   const j=await civFile(civIst(c));if(!j)return null;
   const cx=Math.cos(c.y*Math.PI/180),dist=(x,y)=>Math.hypot((x-c.x)*cx,y-c.y)*111.2;
   const near=v=>{let d=1e9;for(const q of v.civ){const e=dist(q.x,q.y);if(e<d)d=e}return d};
-  const M=vieTiers(street);let first=null;
-  for(let tier=0;tier<M.length&&!first;tier++){
-    const hits=j.vie.filter(v=>{const K=civKeys(v);return v.sn.some((sn,i)=>M[tier](sn,K[i]))});
+  const M=vieTiers(street),Q=M.Q;
+  // quanto è buona una via per questa regola: parole in più nel nome (o errori di battitura); 99 = non va
+  const qual=(v,tier)=>{const K=civKeys(v);let b=99;for(let i=0;i<K.length;i++){if(!M[tier](v.sn[i],K[i]))continue;
+    const e=tier===TIER_FUZZY?vieFuzzy(Q,K[i]):K[i].cc.filter(w=>!Q.cw.has(w)).length;if(e<b)b=e}return b};
+  let first=null;
+  for(let tier=fuzzy?TIER_FUZZY:0;tier<=(fuzzy?TIER_FUZZY:TIER_LOOSE);tier++){
+    // via trovata ma senza quel civico: lo cerco ancora nelle vie dello stesso tipo con tutte le parole scritte ("Via Foscolo 37" = "Via Ugo Foscolo 37")
+    if(first&&(!hn||tier>5))break;
+    const hits=[];for(const v of j.vie){const q=qual(v,tier);if(q<99)hits.push({v,q,d:near(v)})}
     if(!hits.length)continue;
-    if(hn){let b=null;for(const v of hits)for(const q of v.civ)if(q.h===hn){const d=dist(q.x,q.y);if(!b||d<b.d)b={d,v,q}}
+    hits.sort((a,b)=>a.q-b.q||a.d-b.d);
+    if(hn){let b=null;for(const h of hits)for(const q of h.v.civ)if(q.h===hn){const d=dist(q.x,q.y);if(!b||h.q<b.hq||(h.q===b.hq&&d<b.d))b={d,v:h.v,q,hq:h.q}}
       if(b)return{lvl:"civico",tier,x:b.q.x,y:b.q.y,s:b.v.s,hn:civDisp(b.q.c)}}
-    first={tier,hits:hits.slice().sort((a,b)=>near(a)-near(b))};
+    if(!first)first={tier,hits:hits.map(h=>h.v)};
   }
   if(first){const hits=first.hits,tier=first.tier,withXY=hits.filter(w=>w.civ.length);
     if(hn&&withXY.length){
       // stesso numero con o senza lettera: "13a" -> 13, "13" -> 13A
       const nb=parseInt(hn,10);let b=null;
-      if(nb>0)for(const w of withXY)for(const q of w.civ)if(q.n===nb){const d=dist(q.x,q.y);if(!b||d<b.d)b={d,w,q}}
+      if(nb>0)for(const w of withXY){for(const q of w.civ)if(q.n===nb){const d=dist(q.x,q.y);if(!b||d<b.d)b={d,w,q}}if(b)break}
       if(b)return{lvl:"civico",tier,x:b.q.x,y:b.q.y,s:b.w.s,hn:civDisp(b.q.c)};
       const g=civGuess(withXY[0],hn);
       if(g)return{lvl:"civicoc",tier,x:g.x,y:g.y,s:withXY[0].s,hn:civDisp(hn),near:g.near};
@@ -1421,7 +1483,7 @@ async function civFind(c,street,hn){
     return{lvl:"via",tier,nopos:true,s:hits[0].s,askHn:!!hn};
   }
   // cascine, località, case sparse dentro il comune
-  for(let tier=0;tier<4;tier++){let b=null;
+  for(const tier of fuzzy?[TIER_FUZZY]:[0,1,2,3,4]){let b=null;
     for(const p of j.pl){const K=civKeys(p);if(p.sn.some((sn,i)=>M[tier](sn,K[i]))){const d=dist(p.x,p.y);if(!b||d<b.d)b={d,p}}}
     if(b)return{lvl:"luogo",tier,x:b.p.x,y:b.p.y,s:b.p.s}}
   return null;
@@ -1432,22 +1494,14 @@ async function vieFind(c,street,hn){
   for(let x=Math.floor((c.x-dx)/T);x<=Math.floor((c.x+dx)/T);x++)for(let y=Math.floor((c.y-dy)/T);y<=Math.floor((c.y+dy)/T);y++)ks.add(x+"_"+y);
   const tiles=(await Promise.all([...ks].map(k=>{const [a,b]=k.split("_").map(Number);return vieTile(a,b)}))).filter(Boolean);
   const dist=(x,y)=>Math.hypot((x-c.x)*cx,y-c.y)*111.2;
-  const sw=street.split(" "),ty=vieType(street),core=vieCore(street),cs=core.join(" ");
-  const M=[
-    sn=>sn===street,
-    sn=>sn.endsWith(" "+street)||sn.startsWith(street+" "),
-    sn=>{const w=sn.split(" ");return sw.length>1&&w.length>sw.length&&w[0]===sw[0]&&sn.endsWith(" "+sw.slice(1).join(" "))},
-    (sn,t,i)=>core.length&&t.cs[i]===cs,// stesso nome, tipo diverso o scritto diverso (Via/Viale, IV/4, S./San)
-    (sn,t,i)=>{if(!core.length)return false;const k=t.cw[i];return core.every(w=>k.has(w))&&(!ty||vieType(sn)===ty||!vieType(sn))},// tutte le parole scritte sono nel nome
-    (sn,t,i)=>{if(!core.length)return false;const k=t.cw[i];return core.every(w=>k.has(w))}
-  ];
+  const M=vieTiers(street);
   let viaHit=null;
-  for(let tier=0;tier<M.length;tier++){
-    if(viaHit&&tier>3)break;if(viaHit&&tier===1)continue;
+  for(let tier=0;tier<TIER_LOOSE;tier++){
+    if(viaHit&&tier>4)break;if(viaHit&&tier===2)continue;
     let bN=null,bS=null;
     for(const t of tiles){
-      if(!t.cw){t.cc=t.sn.map(vieCore);t.cs=t.cc.map(a=>a.join(" "));t.cw=t.cc.map(a=>new Set(a))}
-      const ok=new Set();t.sn.forEach((sn,i)=>{if(M[tier](sn,t,i))ok.add(i)});if(!ok.size)continue;
+      if(!t.K)t.K=t.sn.map(vieKey);
+      const ok=new Set();t.sn.forEach((sn,i)=>{if(M[tier](sn,t.K[i]))ok.add(i)});if(!ok.size)continue;
       const ox=t.o[0],oy=t.o[1];
       for(const r of t.n){if(!ok.has(r[0]))continue;const x=ox+r[2]/1e4,y=oy+r[3]/1e4,d=dist(x,y);if(d>Rk)continue;
         if(hn&&vieHn(r[1])===hn){if(!bN||d<bN.d)bN={x,y,d,s:t.s[r[0]],hn:r[1]}}
@@ -1458,7 +1512,7 @@ async function vieFind(c,street,hn){
     if(bN)return Object.assign(bN,{lvl:"civico",tier,fromMap:true});
     // via trovata ma senza quel civico: se lo stesso nome scritto in modo diverso ("Via Libertà" = "Via della Libertà") ha il civico, meglio quello
     if(bS&&!viaHit)viaHit=Object.assign(bS,{lvl:"via",tier,fromMap:true});
-    if(viaHit&&(!hn||tier>=3))return viaHit;
+    if(viaHit&&(!hn||tier>=4))return viaHit;
   }
   return viaHit;
 }
@@ -1641,7 +1695,8 @@ function viewViaggio(){
       const cc=!isGps&&parseCoords(s.name);
       const hint=cc&&GEO.state==="ready"?`<span class="ghint">✓ ${esc(coordPlace(cc).label)}</span>`:isGps?`<span class="ghint">${s.gps.src?"Posizione "+(s.gps.src==="link"?"dal Comando Rapido":"incollata")+(s.gps.t?" alle "+new Date(s.gps.t).toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"}):""):"Posizione del telefono"}</span>`:s.name.trim()&&GEO.state==="ready"?(()=>{const f=findPlace(s.name);
         if(!f)return `<span class="ghint bad">Paese non trovato: scrivi anche il paese</span>`;
-        if(ps&&ps.q===s.name)return `<span class="ghint ${ps.lvl==="nonvia"||ps.fuori?"warnc":""}">${ps.lvl==="civico"?"✓ ":ps.lvl==="civicoc"?"✓ Civico stimato ("+esc(ps.near||"")+"): ":ps.lvl==="via"&&ps.askHn?"✓ Via (civico no): ":ps.lvl==="nonvia"?"Via non trovata: centro di ":"✓ "}${esc(ps.label)}${ps.fuori?` <b>· attenzione: non è a ${esc(ps.fuori)}</b>`:""}</span>`;
+        if(ps&&ps.q===s.name)return `<span class="ghint ${ps.lvl==="nonvia"||ps.fuori||ps.fz?"warnc":""}">${ps.lvl==="civico"?"✓ ":ps.lvl==="civicoc"?"✓ Civico stimato ("+esc(ps.near||"")+"): ":ps.lvl==="via"&&ps.askHn?"✓ Via (civico no): ":ps.lvl==="nonvia"?"Via non trovata: centro di ":"✓ "}${esc(ps.label)}${ps.fuori?` <b>· attenzione: non è a ${esc(ps.fuori)}</b>`:""}${ps.fz?` <b>· hai scritto «${esc(ps.fz)}»</b>`:""}</span>`;
+        if(f.fz)return `<span class="ghint warnc">Forse ${esc(dname(f.n))} (${esc(f.p)})?${f.addr?" · "+esc(f.addr):""}</span>`;
         return `<span class="ghint">${esc(dname(f.n))} (${esc(f.p)})${f.addr?" · "+esc(f.addr):""}</span>`})():"";
       return `<div class="gstop">${dot}<div class="gin"><input type="text" class="tin${isGps?" gps":""}" list="dl-${i}" data-k="name" data-i="${i}" placeholder="${first?"Partenza: via, paese o posizione":last?"Arrivo: via, civico, paese":"Tappa "+i}" value="${esc(s.name)}" autocomplete="off" enterkeyhint="search"><datalist id="dl-${i}"></datalist>${hint}${help}
         ${!first?`<div class="gsosta"><label for="st-${i}">Carico/scarico</label><select id="st-${i}" class="tin" data-k="stop" data-i="${i}">${[0,15,30,45,60,90,120,180].map(m=>`<option value="${m}" ${Number(s.stop)===m?"selected":""}>${m?fmtDur(m*MIN)+" h":"nessuno"}</option>`).join("")}</select></div>`:""}</div>
@@ -1740,8 +1795,8 @@ async function planTrip(){
     let leg=null;
     if(GEO.state==="ready"){
       const A=GC[i],B=GC[i+1];
-      if(!A)return{error:"Non trovo \""+names[i]+"\". Scegli il comune dall'elenco, per esempio \"Milano (MI)\"."};
-      if(!B)return{error:"Non trovo \""+names[i+1]+"\". Scegli il comune dall'elenco."};
+      if(!A)return{error:"Non trovo \""+names[i]+"\"."+forse(names[i])+" Scegli il comune dall'elenco, per esempio \"Milano (MI)\"."};
+      if(!B)return{error:"Non trovo \""+names[i+1]+"\"."+forse(names[i+1])+" Scegli il comune dall'elenco."};
       leg=routeTruck(A,B,t);if(leg){if(leg.src!=="camion")src="base";(leg.warn||[]).forEach(w=>lwarn.push(w))}
       if(!leg&&!manual)return{error:"Non trovo una strada tra "+names[i]+" e "+names[i+1]+" (serve un traghetto?). Scrivi i km a mano."};
     }
@@ -1790,8 +1845,9 @@ async function planTrip(){
   const simplify=p=>{if(!p)return null;const out=[];let last=null;for(const q of p){if(!last||Math.abs(q[0]-last[0])+Math.abs(q[1]-last[1])>0.0006){out.push([+q[0].toFixed(5),+q[1].toFixed(5)]);last=q}}const e=p[p.length-1];out.push([+e[0].toFixed(4),+e[1].toFixed(4)]);return out};
   if(ttErr)warn.unshift(ttErr);
   if(lwarn.length)warn.unshift("Il percorso passa da "+lwarn.length+(lwarn.length===1?" tratto segnato":" tratti segnati")+" con divieto o limite per il tuo camion (punto rosso sulla mappa"+(lwarn[0]?", vicino a "+placeLabel([lwarn[0].x,lwarn[0].y]):"")+"). Di solito è l'ultimo pezzo per arrivare al cliente: controlla i cartelli.");
-  GC.forEach((g,i)=>{if(g&&g.lvl==="nonvia")warn.push("Non trovo la via di \""+names[i]+"\": uso il centro del paese.")});
-  return{ev,end:time,totalDrive,km:legs.reduce((a,l)=>a+l.km,0),pauses,rests,warn,made:now,source,src,warnPts:lwarn.map(w=>[w.x,w.y]),stops:GC.map((g,i)=>g?{q:t.stops[i].name,x:g.x,y:g.y,lvl:g.lvl,label:g.label,short:dname(g.n),fuori:g.fuori||""}:null),legs:legs.map(l=>({km:l.km,h:l.h,pts:simplify(l.pts)}))};
+  GC.forEach((g,i)=>{if(g&&g.lvl==="nonvia")warn.push("Non trovo la via di \""+names[i]+"\": uso il centro del paese.");
+    if(g&&g.fz)warn.push("Hai scritto \""+g.fz+"\": ho usato "+dname(g.n)+" ("+g.p+"), dove c'è "+g.label.split(",")[0]+". Controlla che sia giusto.")});
+  return{ev,end:time,totalDrive,km:legs.reduce((a,l)=>a+l.km,0),pauses,rests,warn,made:now,source,src,warnPts:lwarn.map(w=>[w.x,w.y]),stops:GC.map((g,i)=>g?{q:t.stops[i].name,x:g.x,y:g.y,lvl:g.lvl,label:g.label,short:dname(g.n),fuori:g.fuori||"",fz:g.fz||""}:null),legs:legs.map(l=>({km:l.km,h:l.h,pts:simplify(l.pts)}))};
 }
 function renderPlan(p){
   if(p.error)return `<div class="list"><div class="row alert"><span class="sym" style="background:var(--bad)">!</span><div class="main"><span>${esc(p.error)}</span></div></div></div>`;
