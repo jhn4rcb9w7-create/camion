@@ -329,6 +329,9 @@ body.navmode{overflow:hidden}
 .nbtn.nend{background:var(--bad);color:#fff;margin-left:auto}
 .nbtn.ngo{background:var(--ok);color:#fff;margin-left:auto}
 .nbtn.ngo+.nend{margin-left:0}
+.nbtn.nwide{flex:1 0 100%;height:56px;border-radius:16px;font-size:18px;order:-1;background:var(--fill);color:var(--accent)}
+.nbtn.nwide.nhere{background:var(--ok);color:#fff}
+.nbtn.ngo.nbig{flex:1 1 auto;height:56px;border-radius:16px;font-size:18px}
 .nhrs{font-size:13px;font-weight:600;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:12px;padding:6px 10px}
 .nhrs.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 12%,transparent)}
 .npuck{width:44px;height:44px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.3))}
@@ -1220,7 +1223,7 @@ function camSnap(lon,lat,hd){
 function camRoute(A,B,opt){
   const H=opt.H||4,W=opt.W||18,SPF=72/(opt.sp||72);
   const sa=camSnap(A.x,A.y,opt.hd??null),sb=camSnap(B.x,B.y);if(!sa||!sb)return null;
-  const UT=opt.hd!=null&&sa.fw!==undefined?90:0;// girarsi indietro costa tempo
+  const UT=opt.hd!=null&&sa.fw!==undefined?600:0;// girarsi indietro con il camion: 10 minuti (meglio un giro più lungo)
   const n=CAM.n,dist=new Float64Array(n).fill(Infinity),prevE=new Int32Array(n).fill(0),done=new Uint8Array(n);
   const PEN=7200;// tratto vietato al tuo camion: penalità 2 ore (usato solo se non c'è altra strada)
   const JN=CAM.J??0,DI=(CAM.DI??0)/1000;const CM=CAM.CM||[1,1,1,1,1,1];const DP=CAM.DP??600;// strade "solo destinazione": 10 minuti in più nel costo, per non passarci se non serve
@@ -1656,7 +1659,7 @@ function gpsGet(fresh){
   return new Promise((res,rej)=>{
     if(!navigator.geolocation){rej(new Error("no"));return}
     navigator.geolocation.getCurrentPosition(p=>{ME.pos={x:p.coords.longitude,y:p.coords.latitude,acc:Math.round(p.coords.accuracy||0),t:Date.now()};ME.state="ok";res(ME.pos)},
-      e=>{ME.state=e&&e.code===1?"denied":"error";rej(e)},{enableHighAccuracy:true,timeout:12000,maximumAge:fresh?30000:300000});
+      e=>{ME.state=e&&e.code===1?"denied":"error";rej(e)},{enableHighAccuracy:true,timeout:12000,maximumAge:typeof fresh==="number"?fresh:fresh?30000:300000});
   });
 }
 function gpsUse(user){
@@ -2246,31 +2249,54 @@ async function navStart(sim){
   if(NAV.sim){const s0=NAV.stops[0]||NAV.stops.find(Boolean);g={x:s0.x,y:s0.y,acc:5,t:Date.now()}}
   else{
     navMsg("Cerco la posizione del telefono…");
-    try{g=await gpsGet(true);g={x:g.x,y:g.y,acc:g.acc,t:Date.now()}}
-    catch(e){NAV.err="gps";navMsg("");navUi();return}
+    // posizione di adesso (non quella di prima): da qui si decide a che tappa andare
+    const old=ME.pos&&ME.pos.t?{...ME.pos}:null;
+    try{g=await gpsGet(4000);g={x:g.x,y:g.y,acc:g.acc,t:Date.now()}}
+    catch(e){if(e&&e.code!==1&&old&&Date.now()-old.t<120000)g={x:old.x,y:old.y,acc:old.acc,t:Date.now()};else{NAV.err="gps";navMsg("");navUi();return}}
   }
   if(!NAV.on)return;
-  // prima tappa da raggiungere: la partenza, se sei lontano; altrimenti la tappa dopo
-  const s0=NAV.stops[0];
-  NAV.target=s0&&t.stops[0].name!==MY_POS&&dM([g.x,g.y],[s0.x,s0.y])>700?0:1;
+  // prima tappa da raggiungere
+  NAV.resumed=false;NAV.target=navFirstTarget(t,g);
   while(NAV.target<NAV.stops.length-1&&!NAV.stops[NAV.target])NAV.target++;
+  NAV.stopAt=0;NAV.arrPos=null;
   NAV.pos=g;
   await Promise.race([Promise.all([namesLoad(),destLoad()]),new Promise(r=>setTimeout(r,4000))]);
   if(!NAV.on)return;
   await navRoute(g,true);
   if(!NAV.on)return;
   if(NAV.sim)navSimStart();
-  else{try{NAV.wid=navigator.geolocation.watchPosition(q=>navFix({x:q.coords.longitude,y:q.coords.latitude,acc:q.coords.accuracy,hd:q.coords.heading,v:q.coords.speed,t:q.timestamp||Date.now()}),e=>{if(e&&e.code===1){NAV.err="gps";navUi()}},{enableHighAccuracy:true,maximumAge:0,timeout:30000})}catch(e){}}
+  else{if(NAV.tick)clearInterval(NAV.tick);NAV.tick=setInterval(navTick,3000);
+    try{NAV.wid=navigator.geolocation.watchPosition(q=>navFix({x:q.coords.longitude,y:q.coords.latitude,acc:q.coords.accuracy,hd:q.coords.heading,v:q.coords.speed,t:q.timestamp||Date.now()}),e=>{if(e&&e.code===1){NAV.err="gps";navUi()}},{enableHighAccuracy:true,maximumAge:0,timeout:30000})}catch(e){}}
+}
+// a che tappa sono arrivato: si ricorda per 12 ore, così se riapri la guida riparte dalla tappa giusta
+function navSig(){return (NAV.stops||[]).map(q=>q?Math.round(q.x*1e4)+","+Math.round(q.y*1e4):"-").join("|")}
+function navSave(){if(NAV.sim)return;try{localStorage.setItem("nav.prog",JSON.stringify({sig:navSig(),target:NAV.target,t:Date.now()}))}catch(e){}}
+function navSaved(){try{const o=JSON.parse(localStorage.getItem("nav.prog")||"null");if(o&&o.sig===navSig()&&Date.now()-o.t<12*3600e3)return o.target}catch(e){}return null}
+function navFirstTarget(t,g){
+  const S=NAV.stops,n=S.length,P=[g.x,g.y];
+  const sv=NAV.sim?null:navSaved();if(sv!=null&&sv>=1&&sv<n){NAV.resumed=sv>1;return sv}
+  // vicino a una tappa: vai a quella dopo (la prima se è anche l'arrivo, come in un giro che torna a casa)
+  let near=-1,nd=700;for(let i=0;i<n;i++){if(!S[i])continue;const d=dM(P,[S[i].x,S[i].y]);if(d<nd-50||(near<0&&d<nd)){nd=d;near=i}}
+  if(near>=0)return Math.min(near+1,n-1);
+  if(t.stops[0].name===MY_POS||!S[0])return 1;
+  // lontano da tutte: se sei lungo un tratto del giro, la fine di quel tratto; se no la partenza
+  const k=Math.cos(g.y*DEG);const seg=(a,b)=>{const ax=(a.x-g.x)*k,ay=a.y-g.y,bx=(b.x-g.x)*k,by=b.y-g.y,dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy;let u=L2?-(ax*dx+ay*dy)/L2:0;u=Math.max(0,Math.min(1,u));return Math.hypot(ax+u*dx,ay+u*dy)*111195};
+  let bi=-1,bd=1e12;for(let i=1;i<n;i++){if(!S[i-1]||!S[i])continue;const d=seg(S[i-1],S[i]);if(d<bd){bd=d;bi=i}}
+  const d0=dM(P,[S[0].x,S[0].y]);
+  return bi>0&&bd<0.5*d0?bi:0;
 }
 function navEnd(){
   NAV.on=false;if(NAV.wid!=null){try{navigator.geolocation.clearWatch(NAV.wid)}catch(e){}NAV.wid=null}
   if(NAV.simT){clearInterval(NAV.simT);NAV.simT=null}
+  if(NAV.tick){clearInterval(NAV.tick);NAV.tick=null}
   try{window.speechSynthesis&&speechSynthesis.cancel()}catch(e){}
   navWake(false);
   if(NAV.map){try{NAV.map.remove()}catch(e){}NAV.map=null;NAV.mapReady=false}
   document.getElementById("nav")?.remove();document.body.classList.remove("navmode");
 }
-async function navRoute(from,first){
+// un solo calcolo alla volta: vale sempre l'ultimo chiesto
+async function navRoute(from,first){const my=NAV.rid=(NAV.rid||0)+1;NAV.busy=true;try{await navRoute0(from,first,my)}finally{if(my===NAV.rid)NAV.busy=false}}
+async function navRoute0(from,first,my){
   const dst=NAV.stops[NAV.target];if(!dst){navMsg("Tappa senza posizione");return}
   NAV.lastStop=NAV.target>=NAV.stops.length-1;
   navMsg(first?"Calcolo il percorso…":"Ricalcolo il percorso…");
@@ -2280,16 +2306,18 @@ async function navRoute(from,first){
   await Promise.race([geoLoad(geoAround(from.x,from.y)),new Promise(r=>setTimeout(r,6000))]);
   let R=go();
   if(R&&R.seq){const ks=R.seq.map(q=>geoKeyE(q.e)).concat(geoAround(dst.x,dst.y));
-    if(ks.some(k=>!GEOT.has(k))){await Promise.race([geoLoad(ks),new Promise(r=>setTimeout(r,12000))]);if(!NAV.on)return;R=go()||R}}
-  if(!NAV.on)return;
+    if(ks.some(k=>!GEOT.has(k))){await Promise.race([geoLoad(ks),new Promise(r=>setTimeout(r,12000))]);if(!NAV.on||my!==NAV.rid)return;R=go()||R}}
+  if(!NAV.on||my!==NAV.rid)return;
   if(!R||!R.seq){navMsg("Nessuna strada trovata per il camion");return}
   navPrep(R,dst);
-  Object.assign(NAV,{r:R,s:0,idx:0,mi:0,offc:0,onroute:false,rrAt:Date.now(),from:[from.x,from.y],arrived:false,annLong:-1});
+  Object.assign(NAV,{r:R,s:0,idx:0,mi:0,offc:0,onroute:false,rrAt:Date.now(),from:[from.x,from.y],arrived:false,annLong:-1,saidLL:false,lastLeg:false,dDest:1e9,stopAt:0});
   for(const m of R.man)m.st=0;
   navMsg("");
   const nm=R.man[0]&&R.man[0].type!=="arrive"?"":"";
   if(first){const p0=nmParts(camName(R.seq[0].e,!(R.seq[0].f1>R.seq[0].f0)));const via=p0.nm||p0.ref?" su "+(p0.nm||refSay(p0.ref)):"";
-    navSay((NAV.target===0?"Andiamo alla partenza. ":"")+"Prosegui"+via+(R.man[0]&&R.man[0].type!=="arrive"?", poi "+manSay(R.man[0]):"")+".")}
+    const tg=NAV.stops[NAV.target];const pre=NAV.target===0?"Andiamo alla partenza. ":NAV.resumed&&tg?"Riprendo dalla tappa "+NAV.target+": "+(tg.name||"")+". ":"";
+    let ms=R.man[0]&&R.man[0].type!=="arrive"?manSay(R.man[0]):"";if(p0.nm)for(const w of[" in "," verso "]){const tl=w+nmSay(p0.nm);if(ms.endsWith(tl)){ms=ms.slice(0,-tl.length);break}}
+    navSay(pre+"Prosegui"+via+(ms?", poi "+ms:"")+".")}
   else navSay("Percorso ricalcolato.");
   navMapRoute(true);navFix(Object.assign({},from,{t:Date.now()}),true);
 }
@@ -2297,7 +2325,7 @@ function navRemake(){// nomi arrivati dopo: rifai le istruzioni tenendo il punto
   const R=NAV.r;if(!R)return;const old=R.man;R.man=navMans(R,R.cs,R.dest);
   for(const m of R.man){const o=old.find(x=>Math.abs(x.s-m.s)<5&&x.type===m.type);m.st=o?o.st:(m.s<NAV.s?3:0)}
 }
-function navReroute(f){NAV.offc=0;NAV.rrAt=Date.now();navSay("Ricalcolo il percorso.");navRoute(f,false)}
+function navReroute(f){if(NAV.busy)return;NAV.offc=0;NAV.rrAt=Date.now();navSay("Ricalcolo il percorso.");navRoute(f,false)}
 
 /* --- ogni posizione GPS --- */
 function navFix(f,quiet){
@@ -2308,7 +2336,13 @@ function navFix(f,quiet){
   if(f.v>=0)NAV.v=NAV.v?NAV.v*0.4+f.v*0.6:f.v;
   NAV.last=f;NAV.pos=f;
   const R=NAV.r;if(!R){navDraw();return}
-  if(NAV.arrived){navDraw();navUi();return}
+  if(NAV.arrived){
+    // tappa fatta: quando riparti (ti allontani dal posto dove eri fermo) vado da solo alla prossima
+    const last=NAV.target>=NAV.stops.length-1;
+    if(!last&&!NAV.sim&&NAV.arrPos&&(f.acc||0)<=80){const d=dM([NAV.arrPos.x,NAV.arrPos.y],[f.x,f.y]);
+      if((d>250&&(NAV.v||0)>3)||d>500){const nx=NAV.stops[NAV.target+1];navSay("Vado alla prossima tappa"+(nx&&nx.name?": "+nx.name:"")+".");navNext();return}}
+    navDraw();navUi();return}
+  const dDest=dM([f.x,f.y],[R.dest.x,R.dest.y]);
   const tol=Math.max(32,Math.min(f.acc||20,60)+18);
   let m=navMatch(f);
   // niente vicino al punto noto (es. GPS perso in galleria): cerca su tutto il percorso, più avanti
@@ -2317,15 +2351,22 @@ function navFix(f,quiet){
   else{
     NAV.snap=null;NAV.hdR=null;
     const away=NAV.from?dM(NAV.from,[f.x,f.y]):999;
-    if(!quiet&&(f.acc||0)<=80&&(NAV.onroute||away>150)){NAV.offc++;if(NAV.offc>=2&&Date.now()-NAV.rrAt>5000){navReroute(f);return}}
+    // a meno di 400 m dalla tappa non ricalcolo: l'ultimo pezzo è spesso su strade di quartiere o in un cortile
+    if(!quiet&&dDest>400&&(f.acc||0)<=80&&(NAV.onroute||away>150)){NAV.offc++;if(NAV.offc>=2&&Date.now()-NAV.rrAt>5000){navReroute(f);return}}
   }
   // direzione della mappa: quella della strada, se sono sul percorso
   const hd=NAV.hdR!=null&&(NAV.v||0)>1?NAV.hdR:(f.hd>=0&&(NAV.v||0)>2?f.hd:NAV.hdS);
   if(hd!=null)NAV.hdS=NAV.hdS==null?hd:(NAV.hdS+adiff(NAV.hdS,hd)*0.55+360)%360;
   // prossima manovra
   while(NAV.mi<R.man.length-1&&R.man[NAV.mi].s<NAV.s-8)NAV.mi++;
-  const dEnd=R.len-NAV.s,dDest=dM([f.x,f.y],[R.dest.x,R.dest.y]);
-  if((NAV.onroute&&dEnd<25)||dDest<25||(NAV.onroute&&dEnd<60&&dDest<60&&(NAV.v||0)<2)){navArrive();return}
+  const dEnd=R.len-NAV.s,slow=(NAV.v||0)<1.5;
+  // fermo vicino alla tappa (un cortile, un parcheggio, il civico un po' più in là): da quanto
+  NAV.lastFixAt=Date.now();
+  if(slow&&dDest<300&&(f.acc||0)<=80){if(!NAV.stopAt)NAV.stopAt=Date.now()}else NAV.stopAt=0;
+  NAV.dDest=dDest;NAV.lastLeg=NAV.onroute&&dEnd<40||(!NAV.onroute&&dDest<400);
+  if(NAV.lastLeg&&dDest>=80&&!NAV.saidLL&&!quiet){NAV.saidLL=true;const b=brg([f.x,f.y],[R.dest.x,R.dest.y]),rel=NAV.hdS!=null?adiff(NAV.hdS,b):0;
+    navSay((NAV.lastStop?"L'arrivo":"La tappa")+" è a "+distSay(dDest).replace(/^tra /,"")+(Math.abs(rel)<35?", davanti a te":rel>0?", sulla destra":", sulla sinistra")+".")}
+  if(dDest<50||(NAV.onroute&&dEnd<30&&dDest<150)||(NAV.onroute&&dEnd<80&&dDest<80&&slow)||(NAV.stopAt&&Date.now()-NAV.stopAt>(NAV.stopMs||20000))){navArrive();return}
   if(!quiet)navAnnounce();
   navDraw();navUi();
 }
@@ -2341,16 +2382,27 @@ function navAnnounce(){
   // tratto lungo senza manovre
   if(d>3500&&NAV.annLong!==NAV.mi&&m.st===0){NAV.annLong=NAV.mi;const prev=R.man[NAV.mi-1];if(prev&&NAV.s-prev.s<400)navSay("Prosegui per "+distSay(d).replace(/^tra /,"")+".")}
 }
-function navArrive(){
-  NAV.arrived=true;
+// ogni 3 secondi: fermo vicino alla tappa da 20 s? (il telefono fermo a volte non manda più posizioni)
+function navTick(){
+  if(!NAV.on||!NAV.r||NAV.arrived||NAV.sim)return;
+  const now=Date.now();
+  if(!NAV.stopAt&&NAV.lastFixAt&&now-NAV.lastFixAt>8000&&(NAV.dDest??1e9)<300)NAV.stopAt=NAV.lastFixAt;
+  if(NAV.stopAt&&now-NAV.stopAt>(NAV.stopMs||20000))navArrive();
+}
+function navArrive(byHand){
+  NAV.arrived=true;NAV.stopAt=0;
   const last=NAV.target>=NAV.stops.length-1;const st=NAV.stops[NAV.target];
-  navSay(last?"Sei arrivato a destinazione.":"Sei arrivato alla tappa: "+(st&&st.name||"")+".");
+  NAV.arrPos=NAV.pos?{x:NAV.pos.x,y:NAV.pos.y}:st?{x:st.x,y:st.y}:null;
+  // ricordo che questa tappa è fatta: la prossima volta che apri la guida si parte dalla dopo
+  if(last){try{localStorage.removeItem("nav.prog")}catch(e){}}else if(!NAV.sim){try{localStorage.setItem("nav.prog",JSON.stringify({sig:navSig(),target:NAV.target+1,t:Date.now()}))}catch(e){}}
+  const nx=NAV.stops[NAV.target+1];
+  navSay(last?"Sei arrivato a destinazione.":(byHand?"Tappa fatta.":"Sei arrivato alla tappa: "+(st&&st.name||"")+".")+(nx&&nx.name?" Quando riparti ti porto a "+nx.name+".":""));
   navDraw();navUi();
 }
 function navNext(){
   if(NAV.target>=NAV.stops.length-1){navEnd();return}
   NAV.target++;while(NAV.target<NAV.stops.length-1&&!NAV.stops[NAV.target])NAV.target++;
-  NAV.arrived=false;const f=NAV.pos||NAV.stops[NAV.target-1];navRoute({x:f.x,y:f.y,hd:NAV.hdS},true).then(()=>{if(NAV.sim)navSimStart()});
+  NAV.arrived=false;NAV.stopAt=0;navSave();const f=NAV.pos||NAV.stops[NAV.target-1];navRoute({x:f.x,y:f.y,hd:NAV.hdS},true).then(()=>{if(NAV.sim)navSimStart()});
 }
 
 /* --- simulazione: l'app "guida da sola" lungo il percorso --- */
@@ -2468,11 +2520,15 @@ function navUi(){
     ban.innerHTML=`<div class="nico">${navIcon({type:"arrive"},44)}</div><div class="ntx"><div class="ndist">${last?"Sei arrivato":"Tappa raggiunta"}</div><div class="nstreet">${esc(st&&st.label||st&&st.name||"")}</div></div>`;
     th.hidden=true;
     bot.innerHTML=last?`<div class="ninfo"><b>Buon lavoro!</b><span>Ricordati di segnare le ore</span></div><button class="nbtn nend" data-act="nav-end">Fine</button>`
-      :`<div class="ninfo"><b>Prossima: ${esc(nx&&nx.name||"")}</b><span>${st&&st.stop?"Carico/scarico "+durTxt(st.stop*MIN):"Quando sei pronto"}</span></div><button class="nbtn ngo" data-act="nav-next">Riparti</button><button class="nbtn nend" data-act="nav-end">Fine</button>`;
+      :`<div class="ninfo"><b>Prossima: ${esc(nx&&nx.name||"")}</b><span>${NAV.sim?"Tocca Vai alla prossima":"Quando riparti ti porto lì da solo"}${st&&st.stop?" · carico/scarico "+durTxt(st.stop*MIN):""}</span></div><button class="nbtn ngo nbig" data-act="nav-next">Vai alla prossima</button><button class="nbtn nend" data-act="nav-end">Fine</button>`;
     return}
   const m=R.man[NAV.mi];const d=m?m.s-NAV.s:0;
   const off=!NAV.onroute&&NAV.from&&NAV.pos&&dM(NAV.from,[NAV.pos.x,NAV.pos.y])<150&&!NAV.snap;
-  if(off){ban.innerHTML=`<div class="nico">${navIcon({type:"turn",a:0},44)}</div><div class="ntx"><div class="ndist">Raggiungi la strada</div><div class="nstreet">${esc(nmShow(camName(R.seq[0].e,!(R.seq[0].f1>R.seq[0].f0)))||"")}</div></div>`}
+  if(NAV.lastLeg&&NAV.dDest>=50&&NAV.pos){
+    // ultimo pezzo, fuori dalle strade del percorso: quanto manca e da che parte
+    const b=brg([NAV.pos.x,NAV.pos.y],[R.dest.x,R.dest.y]),rel=NAV.hdS!=null?adiff(NAV.hdS,b):0;
+    ban.innerHTML=`<div class="nico">${navIcon({type:"turn",a:Math.round(rel)},44)}</div><div class="ntx"><div class="ndist num">${distTxt(NAV.dDest)}</div><div class="nstreet">${NAV.lastStop?"Arrivo":"Tappa"}<span class="nname"> · ${esc(st&&st.name||"")}</span></div></div>`}
+  else if(off){ban.innerHTML=`<div class="nico">${navIcon({type:"turn",a:0},44)}</div><div class="ntx"><div class="ndist">Raggiungi la strada</div><div class="nstreet">${esc(nmShow(camName(R.seq[0].e,!(R.seq[0].f1>R.seq[0].f0)))||"")}</div></div>`}
   else if(m){const nm=m.type==="arrive"?(st&&st.name||""):m.dest?"direzione "+m.dest:nmShow(m.name);
     ban.innerHTML=`<div class="nico">${navIcon(m,44)}</div><div class="ntx"><div class="ndist num">${distTxt(d)}</div><div class="nstreet">${esc(manTxt(m))}${nm?`<span class="nname"> · ${esc(nm)}</span>`:""}</div></div>`}
   if(m&&m.then&&d<400){th.hidden=false;th.innerHTML=`<span>Poi</span>${navIcon(m.then,26)}`}else th.hidden=true;
@@ -2483,7 +2539,10 @@ function navUi(){
     if(open&&open.type==="G")hrs=o.contLeft>0?`<span class="nhrs">Pausa entro ${fmtDur(o.contLeft)}</span>`:`<span class="nhrs bad">Pausa adesso</span>`;
     else hrs=`<button class="nhrs lnk" data-act="nav-guida">▶ Segna guida</button>`}catch(e){}
   const hb=document.getElementById("nhrs");if(hb)hb.innerHTML=hrs;
-  bot.innerHTML=`<div class="ninfo"><b class="num">${fmtTime(eta)}<small> arrivo${NAV.stops.length>2?(NAV.target>=NAV.stops.length-1?"":" tappa "+NAV.target):""}</small></b><span class="num">${durTxt(remT*1000)} · ${remK<10?remK.toFixed(1).replace(".",","):Math.round(remK)} km</span></div>
+  // tasto grande: "Sono arrivato" vicino alla tappa, "Salta questa tappa" lontano (solo se ce n'è un'altra dopo)
+  const dd=NAV.pos&&st?dM([NAV.pos.x,NAV.pos.y],[st.x,st.y]):1e9,lastT=NAV.target>=NAV.stops.length-1;
+  const wide=NAV.resumed&&Date.now()-NAV.t0<90000&&dd>=1500?`<button class="nbtn nwide" data-act="nav-restart">↺ Ricomincia dalla prima tappa</button>`:dd<1500?`<button class="nbtn nwide nhere" data-act="nav-here">✓ Sono arrivato${lastT?"":" alla tappa"}</button>`:!lastT?`<button class="nbtn nwide" data-act="nav-here">Salta questa tappa ›</button>`:"";
+  bot.innerHTML=wide+`<div class="ninfo"><b class="num">${fmtTime(eta)}<small> arrivo${NAV.stops.length>2?(NAV.target>=NAV.stops.length-1?"":" tappa "+NAV.target):""}</small></b><span class="num">${durTxt(remT*1000)} · ${remK<10?remK.toFixed(1).replace(".",","):Math.round(remK)} km</span></div>
     <button class="nbtn nic" data-act="nav-mute" aria-label="${NAV.mute?"Attiva la voce":"Togli la voce"}">${NAV.mute?NAV_IC.mute:NAV_IC.voice}</button>
     <button class="nbtn nic" data-act="nav-over" aria-label="Vedi tutto il percorso">${NAV_IC.over}</button>
     <button class="nbtn nend" data-act="nav-end">Fine</button>`;
@@ -2567,7 +2626,11 @@ document.addEventListener("click",ev=>{
   else if(act==="week"){S.weekOff=Math.min(0,S.weekOff+Number(b.dataset.d));render()}
   else if(act==="nav-go"||act==="nav-sim"){const sim=act==="nav-sim";navSay(sim?"Prova della guida.":"Avvio la guida.",true);navNoSleep();if(NAV.on&&sim){NAV.err="";NAV.sim=true;navEnd();}navStart(sim)}
   else if(act==="nav-end")navEnd();
-  else if(act==="nav-next"){navSay("Riparto.",true);navNext()}
+  else if(act==="nav-next"){const nx=NAV.stops&&NAV.stops[NAV.target+1];navSay("Vado alla prossima tappa"+(nx&&nx.name?": "+nx.name:"")+".",true);navNext()}
+  else if(act==="nav-restart"){if(NAV.on&&NAV.pos){try{localStorage.removeItem("nav.prog")}catch(e){}NAV.resumed=false;NAV.arrived=false;NAV.stopAt=0;
+    const t=tripGet();NAV.target=t.stops[0].name===MY_POS||!NAV.stops[0]||dM([NAV.pos.x,NAV.pos.y],[NAV.stops[0].x,NAV.stops[0].y])<700?1:0;
+    while(NAV.target<NAV.stops.length-1&&!NAV.stops[NAV.target])NAV.target++;navRoute({x:NAV.pos.x,y:NAV.pos.y,hd:NAV.hdS},true)}}
+  else if(act==="nav-here"){if(NAV.on&&NAV.r&&!NAV.arrived){if(NAV.simT){clearInterval(NAV.simT);NAV.simT=null}navArrive(true)}}
   else if(act==="nav-mute"){NAV.mute=!NAV.mute;try{localStorage.setItem("nav.mute",NAV.mute?"1":"0")}catch(e){}if(NAV.mute)try{speechSynthesis.cancel()}catch(e){}else navSay("Voce attiva.");navUi()}
   else if(act==="nav-over")navOverview();
   else if(act==="nav-center"){NAV.follow=true;NAV.over=false;navUi();navDraw()}
